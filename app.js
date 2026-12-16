@@ -69,7 +69,8 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
             return res.status(400).send(`Webhook Error: ${err.message}`);
         }
 
-        // checkout.session.completed, invoice.paid e customer.subscription.deleted.
+        // checkout.session.completed, invoice.paid, customer.subscription.updated (portal)
+        // e customer.subscription.deleted.
         // Falha ao gravar => 500, para o Stripe tentar de novo (os handlers são idempotentes).
         try {
             const result = await billing.handleEvent(event);

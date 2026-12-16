@@ -158,6 +158,93 @@ describe('customer.subscription.deleted', () => {
     });
 });
 
+describe('customer.subscription.updated (portal do Stripe)', () => {
+    const sub = (over = {}) => ({
+        id: 'sub_1', customer: 'cus_1', status: 'active', cancel_at_period_end: false, cancel_at: null,
+        items: { data: [{ current_period_end: MAR }] }, metadata: { userId: U }, ...over,
+    });
+    const updated = (over) => send({ type: 'customer.subscription.updated', data: { object: sub(over) } });
+    const premium = (over = {}) => Object.assign(user(), {
+        subscription_status: 'premium', premium_until: new Date(FEB * 1000).toISOString(),
+        stripe_subscription_id: 'sub_1', stripe_customer_id: 'cus_1', cancel_at_period_end: false, ...over,
+    });
+
+    it('cancelar pelo portal marca cancel_at_period_end e mantém o acesso', async () => {
+        premium();
+        const res = await updated({ cancel_at_period_end: true, items: { data: [{ current_period_end: FEB }] } });
+        expect(res.status).toBe(200);
+        expect(user()).toMatchObject({ cancel_at_period_end: true, subscription_status: 'premium', premium_until: new Date(FEB * 1000).toISOString() });
+    });
+
+    it('cancelamento com data (cancel_at, portal em versões novas) também conta como agendado', async () => {
+        premium();
+        await updated({ cancel_at: FEB, items: { data: [{ current_period_end: FEB }] } });
+        expect(user().cancel_at_period_end).toBe(true);
+    });
+
+    it('reativar pelo portal desmarca o cancelamento', async () => {
+        premium({ cancel_at_period_end: true });
+        await updated({ cancel_at_period_end: false, items: { data: [{ current_period_end: FEB }] } });
+        expect(user()).toMatchObject({ cancel_at_period_end: false, subscription_status: 'premium' });
+    });
+
+    it('período novo estende premium_until; período antigo nunca encurta', async () => {
+        premium();
+        await updated();
+        expect(user().premium_until).toBe(new Date(MAR * 1000).toISOString());
+        await updated({ items: { data: [{ current_period_end: FEB }] } });
+        expect(user().premium_until).toBe(new Date(MAR * 1000).toISOString());
+    });
+
+    it('acha o usuário pela assinatura quando não há metadata', async () => {
+        premium();
+        await updated({ metadata: {}, cancel_at_period_end: true });
+        expect(user().cancel_at_period_end).toBe(true);
+    });
+
+    it('past_due só sincroniza o aviso: não estende nem tira o acesso', async () => {
+        premium();
+        await updated({ status: 'past_due', cancel_at_period_end: true });
+        expect(user()).toMatchObject({ cancel_at_period_end: true, subscription_status: 'premium', premium_until: new Date(FEB * 1000).toISOString() });
+    });
+
+    it('status canceled / incomplete são ignorados (o deleted cuida do fim)', async () => {
+        premium();
+        for (const status of ['canceled', 'incomplete', 'incomplete_expired']) {
+            const res = await updated({ status, cancel_at_period_end: true });
+            expect(res.status).toBe(200);
+        }
+        expect(user()).toMatchObject({ cancel_at_period_end: false, premium_until: new Date(FEB * 1000).toISOString() });
+    });
+
+    it('assinatura de outro cliente do Stripe não mexe na conta (mesmo com userId no metadata)', async () => {
+        premium();
+        await updated({ customer: 'cus_outro', id: 'sub_outro', cancel_at_period_end: true });
+        expect(user()).toMatchObject({ cancel_at_period_end: false, stripe_subscription_id: 'sub_1', stripe_customer_id: 'cus_1' });
+    });
+
+    it('assinatura antiga não ativa não sobrescreve a atual', async () => {
+        premium({ stripe_subscription_id: 'sub_novo' });
+        await updated({ id: 'sub_velho', status: 'past_due', cancel_at_period_end: true });
+        expect(user()).toMatchObject({ cancel_at_period_end: false, stripe_subscription_id: 'sub_novo' });
+    });
+
+    it('mesmo evento duas vezes dá o mesmo resultado e atualiza o congelamento', async () => {
+        premium();
+        await updated({ cancel_at_period_end: true });
+        const first = { ...user() };
+        await updated({ cancel_at_period_end: true });
+        expect(user()).toEqual(first);
+        expect(supabase.log.filter((l) => l.rpc === 'refresh_property_freeze')).toHaveLength(2);
+    });
+
+    it('usuário desconhecido é ignorado com 200', async () => {
+        const res = await updated({ id: 'sub_x', customer: 'cus_x', metadata: {} });
+        expect(res.status).toBe(200);
+        expect(user().cancel_at_period_end).toBe(false);
+    });
+});
+
 describe('invoice.payment_failed', () => {
     it('só registra: não tira o acesso', async () => {
         Object.assign(user(), { subscription_status: 'premium', premium_until: '2027-03-16T00:00:00.000Z' });

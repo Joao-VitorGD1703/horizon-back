@@ -75,6 +75,7 @@ Esta rota **NÃO** deve ser chamada manualmente pelo seu frontend. Ela é chamad
   |---|---|
   | `checkout.session.completed` | `subscription_status='premium'`, `premium_until` = fim do período da assinatura (reserva: +1 mês se o Stripe não responder), grava `stripe_customer_id` e `stripe_subscription_id`, `cancel_at_period_end=false`. |
   | `invoice.paid` | `premium_until` = fim do período pago (linhas da fatura). Nunca encurta (eventos fora de ordem). Usuário achado por `subscription_details.metadata.userId` → `stripe_subscription_id` → `stripe_customer_id`. |
+  | `customer.subscription.updated` | Mudança pelo portal do Stripe (cancelar, reativar, renovar). `cancel_at_period_end` = `cancel_at_period_end` **ou** `cancel_at` preenchido; com `status='active'`, estende `premium_until` até o fim do período (nunca encurta). Nunca tira acesso. Ignora status `incomplete`/`incomplete_expired`/`canceled`, assinatura de outro cliente do Stripe e assinatura antiga não ativa. |
   | `customer.subscription.deleted` | `subscription_status='trial'`, `premium_until` = fim do período já pago (ou agora, se já passou), `cancel_at_period_end=false`. |
   | `invoice.payment_failed` | Só log. O acesso continua; se o Stripe desistir, chega o `deleted`. |
   Depois de cada atualização chama `refresh_property_freeze(user_id)` (congela imóveis extras, D5). Outros eventos: `200` sem efeito.
