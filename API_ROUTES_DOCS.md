@@ -4,6 +4,18 @@ Este documento detalha todas as rotas disponíveis no backend (Stripe, Gemini AI
 
 ---
 
+## Autenticação (rotas protegidas)
+
+As rotas `create-checkout-session`, `cancel-subscription` e `gemini/generate` exigem login.
+
+- Envie o token da sessão do Supabase: `Authorization: Bearer <access_token>` (no front: `supabase.auth.getSession()` → `session.access_token`).
+- O servidor valida o token com `supabase.auth.getUser(token)` e usa **o id do usuário do token**. Qualquer `userId` enviado no corpo é **ignorado**.
+- `401 Unauthorized`: sem cabeçalho, formato diferente de `Bearer <token>`, token inválido ou expirado.
+- `503 Service Unavailable`: o servidor não conseguiu falar com o Supabase Auth (a rota não é liberada).
+- O webhook do Stripe e o `/health` **não** usam login.
+
+---
+
 ## 1. Criar Sessão de Checkout (Pagamento)
 Cria uma nova sessão de pagamento no Stripe para que o usuário possa assinar o plano Premium. O usuário será redirecionado para esta URL no frontend.
 
@@ -11,8 +23,8 @@ Cria uma nova sessão de pagamento no Stripe para que o usuário possa assinar o
 - **Método HTTP:** `POST`
 - **Headers:**
   - `Content-Type: application/json`
-- **Parâmetros Necessários (Body / JSON):**
-  - `userId` (string, obrigatório): O ID único do usuário no Supabase. É fundamental para identificar quem está pagando.
+  - `Authorization: Bearer <access_token do Supabase>` (obrigatório)
+- **Body:** nenhum campo obrigatório. O usuário que paga é o dono do token (vai em `metadata.userId` da sessão do Stripe).
 - **Retorno de Sucesso (200 OK):**
   ```json
   {
@@ -21,29 +33,30 @@ Cria uma nova sessão de pagamento no Stripe para que o usuário possa assinar o
   ```
   *(O frontend deve redirecionar o usuário para esta `url` recebida).*
 - **Erros Comuns:**
-  - `400 Bad Request`: Se o `userId` não for enviado.
+  - `401 Unauthorized`: sem token ou token inválido.
   - `500 Internal Server Error`: Se houver um problema com a chave do Stripe ou comunicação.
 
 ---
 
-## 2. Cancelar Assinatura (Downgrade para Trial)
-Reverte o status da assinatura do usuário no Supabase de volta para `trial`.
+## 2. Cancelar Assinatura (no fim do período)
+Agenda o cancelamento da assinatura do **dono do token** (`cancel_at_period_end = true`). O acesso Premium continua até `premium_until`.
 
 - **Rota:** `/api/stripe/cancel-subscription`
 - **Método HTTP:** `POST`
 - **Headers:**
   - `Content-Type: application/json`
-- **Parâmetros Necessários (Body / JSON):**
-  - `userId` (string, obrigatório): O ID único do usuário no Supabase cuja assinatura será cancelada.
+  - `Authorization: Bearer <access_token do Supabase>` (obrigatório)
+- **Body:** nenhum campo obrigatório (um `userId` no corpo é ignorado).
 - **Retorno de Sucesso (200 OK):**
   ```json
   {
-    "message": "Subscription cancelled successfully",
-    "status": "trial"
+    "message": "Cancellation scheduled. Access remains until period end.",
+    "cancel_at_period_end": true,
+    "subscription_ends_at": "2027-01-31T00:00:00.000Z"
   }
   ```
 - **Erros Comuns:**
-  - `400 Bad Request`: Se o `userId` não for enviado.
+  - `401 Unauthorized`: sem token ou token inválido.
   - `500 Internal Server Error`: Erro ao tentar atualizar o banco de dados Supabase.
 
 ---
@@ -69,6 +82,7 @@ Proxy server-side para a Google Generative AI (REST API). O frontend envia a men
 - **Método HTTP:** `POST`
 - **Headers:**
   - `Content-Type: application/json`
+  - `Authorization: Bearer <access_token do Supabase>` (obrigatório)
 - **Parâmetros (Body / JSON):**
 
 | Campo | Tipo | Obrigatório | Descrição |
@@ -108,7 +122,10 @@ Proxy server-side para a Google Generative AI (REST API). O frontend envia a men
 
   const response = await fetch(`${backendUrl}/api/gemini/generate`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`
+    },
     body: JSON.stringify({
       userMsg,
       datasetContext: props.datasetContext
@@ -129,6 +146,7 @@ Proxy server-side para a Google Generative AI (REST API). O frontend envia a men
   - A variável `VITE_GEMINI_API_KEY` do `.env` do frontend (não é mais necessária)
 
 - **Erros Comuns:**
+  - `401 Unauthorized`: sem token ou token inválido.
   - `400 Bad Request`: O campo `userMsg` não foi enviado no body.
   - `500 Internal Server Error`: `GEMINI_API_KEY` não configurada no servidor, ou erro de rede com a API do Google.
   - `4xx/5xx` repassado da API Gemini: retorna `{ error: "Erro na API do Gemini", details: {...} }`.
