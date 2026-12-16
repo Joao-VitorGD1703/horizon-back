@@ -1,7 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const { createRequireAuth } = require('./middleware/requireAuth');
-const { createBilling } = require('./lib/billing');
+const { createBilling, BillingError } = require('./lib/billing');
 const { createPlan } = require('./lib/plan');
 
 const allowedOrigins = [
@@ -119,46 +119,27 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
         }
     });
 
-    // Endpoint to schedule subscription cancellation at period end.
-    // The user keeps Premium access until subscription_ends_at, then loses it.
-    // O usuário vem do token (req.user); qualquer userId no corpo é ignorado.
+    // Agenda o cancelamento no fim do período pago: primeiro no Stripe (para de cobrar),
+    // depois no banco. O acesso Premium continua até subscription_ends_at.
+    // O usuário vem do token (req.user); qualquer userId ou subscriptionId no corpo é ignorado.
     app.post('/api/stripe/cancel-subscription', requireAuth, async (req, res) => {
+        const userId = req.user.id;
         try {
-            const userId = req.user.id;
-
-            // Fetch current subscription_ends_at so we can return it to the frontend
-            const { data: userData, error: fetchError } = await supabase
-                .from('users')
-                .select('premium_until')
-                .eq('id', userId)
-                .single();
-
-            if (fetchError) {
-                logger.error('Error fetching user in Supabase:', fetchError);
-                return res.status(500).json({ error: 'Failed to fetch subscription data' });
-            }
-
-            // Mark cancellation scheduled — do NOT revert status yet; access remains until subscription_ends_at
-            const { error } = await supabase
-                .from('users')
-                .update({ cancel_at_period_end: true })
-                .eq('id', userId);
-
-            if (error) {
-                logger.error('Error updating user in Supabase:', error);
-                return res.status(500).json({ error: 'Failed to cancel subscription' });
-            }
-
-            const endsAt = userData?.premium_until || null;
-            logger.log(`Cancellation scheduled for user ${userId}. Access remains until ${endsAt}.`);
+            const result = await billing.cancelAtPeriodEnd(userId);
+            logger.log(`Cancelamento agendado no Stripe para o usuário ${userId} (acesso até ${result.subscription_ends_at}).`);
             res.status(200).json({
-                message: 'Cancellation scheduled. Access remains until period end.',
+                message: 'Cancelamento agendado. O acesso continua até o fim do período pago.',
                 cancel_at_period_end: true,
-                subscription_ends_at: endsAt
+                subscription_ends_at: result.subscription_ends_at,
             });
         } catch (error) {
-            logger.error('Error creating cancel request:', error);
-            res.status(500).json({ error: error.message });
+            if (error instanceof BillingError) {
+                const detail = error.cause?.message ? ` (${error.cause.message})` : '';
+                logger.error(`[cancel] usuário ${userId}: ${error.code}${detail}`);
+                return res.status(error.status).json({ error: error.message, code: error.code });
+            }
+            logger.error('[cancel] erro inesperado:', error.message);
+            res.status(500).json({ error: 'Não foi possível cancelar agora. Tente de novo.' });
         }
     });
 

@@ -21,7 +21,7 @@ function makeSupabaseMock() {
                 },
                 maybeSingle: async () => {
                     calls.select.push({ table, cols, col, val });
-                    return { data: { premium_until: '2027-01-31T00:00:00.000Z' }, error: null };
+                    return { data: { premium_until: '2027-01-31T00:00:00.000Z', stripe_subscription_id: 'sub_do_token', stripe_customer_id: 'cus_do_token' }, error: null };
                 },
             }),
         }),
@@ -47,6 +47,11 @@ function makeStripeMock() {
             sessions: {
                 create: vi.fn(async () => ({ url: 'https://checkout.stripe.test/sessao-falsa' })),
             },
+        },
+        subscriptions: {
+            retrieve: vi.fn(async (id) => ({ id, status: 'active', customer: 'cus_do_token', cancel_at_period_end: false, metadata: { userId: TOKEN_USER.id } })),
+            update: vi.fn(async (id, params) => ({ id, status: 'active', customer: 'cus_do_token', ...params, items: { data: [{ current_period_end: 1801353600 }] } })),
+            list: vi.fn(async () => ({ data: [] })),
         },
         webhooks: {
             constructEvent: vi.fn((body, signature) => {
@@ -157,10 +162,11 @@ describe('token válido usa o id do token e ignora o userId do corpo', () => {
         expect(res.status).toBe(200);
         expect(res.body.cancel_at_period_end).toBe(true);
         expect(supabase.calls.select).toEqual([
-            { table: 'users', cols: 'premium_until', col: 'id', val: TOKEN_USER.id },
+            { table: 'users', cols: 'premium_until, stripe_subscription_id, stripe_customer_id', col: 'id', val: TOKEN_USER.id },
         ]);
+        expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_do_token', { cancel_at_period_end: true });
         expect(supabase.calls.update).toEqual([
-            { table: 'users', values: { cancel_at_period_end: true }, col: 'id', val: TOKEN_USER.id },
+            { table: 'users', values: { cancel_at_period_end: true, stripe_subscription_id: 'sub_do_token' }, col: 'id', val: TOKEN_USER.id },
         ]);
         const ids = [...supabase.calls.select, ...supabase.calls.update].map((c) => c.val);
         expect(ids).not.toContain(OTHER_USER_ID);

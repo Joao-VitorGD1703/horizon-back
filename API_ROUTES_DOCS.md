@@ -39,25 +39,29 @@ Cria uma nova sessão de pagamento no Stripe para que o usuário possa assinar o
 ---
 
 ## 2. Cancelar Assinatura (no fim do período)
-Agenda o cancelamento da assinatura do **dono do token** (`cancel_at_period_end = true`). O acesso Premium continua até `premium_until`.
+Agenda o cancelamento da assinatura do **dono do token** primeiro no Stripe (`stripe.subscriptions.update(id, { cancel_at_period_end: true })`, então a cobrança para) e só depois marca `cancel_at_period_end = true` no banco. O acesso Premium continua até `premium_until`; quando o período acaba, o Stripe manda `customer.subscription.deleted` e o webhook volta o usuário a `trial`.
+
+A assinatura vem de `users.stripe_subscription_id`; se faltar ou já estiver encerrada, o server procura uma assinatura ativa pelo `stripe_customer_id` do usuário. Nunca vem do corpo do pedido. Repetir o pedido é seguro.
 
 - **Rota:** `/api/stripe/cancel-subscription`
 - **Método HTTP:** `POST`
 - **Headers:**
   - `Content-Type: application/json`
   - `Authorization: Bearer <access_token do Supabase>` (obrigatório)
-- **Body:** nenhum campo obrigatório (um `userId` no corpo é ignorado).
+- **Body:** nenhum campo (`userId` ou `subscriptionId` no corpo são ignorados).
 - **Retorno de Sucesso (200 OK):**
   ```json
   {
-    "message": "Cancellation scheduled. Access remains until period end.",
+    "message": "Cancelamento agendado. O acesso continua até o fim do período pago.",
     "cancel_at_period_end": true,
     "subscription_ends_at": "2027-01-31T00:00:00.000Z"
   }
   ```
-- **Erros Comuns:**
+- **Erros Comuns** (corpo `{ "error": "...", "code": "..." }`):
   - `401 Unauthorized`: sem token ou token inválido.
-  - `500 Internal Server Error`: Erro ao tentar atualizar o banco de dados Supabase.
+  - `409 NO_SUBSCRIPTION`: nenhuma assinatura ativa no Stripe para este usuário (ex.: Premium dado à mão). Nada muda.
+  - `502 STRIPE_ERROR`: o Stripe não respondeu ou recusou. O banco **não** é marcado; tente de novo.
+  - `500`: o Stripe agendou, mas falhou gravar no banco; repetir o pedido corrige.
 
 ---
 
