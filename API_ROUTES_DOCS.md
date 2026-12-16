@@ -93,6 +93,11 @@ Proxy server-side para a Google Generative AI (REST API). O frontend envia a men
 - **Headers:**
   - `Content-Type: application/json`
   - `Authorization: Bearer <access_token do Supabase>` (obrigatório)
+- **Plano:** só **Premium** (regra de `lib/plan.js`, igual a `is_premium` no banco: conta ativa E `premium_until` no futuro OU `subscription_status='premium'`). Plano grátis recebe:
+  ```json
+  { "error": "Recurso exclusivo do plano Premium.", "code": "PREMIUM_REQUIRED" }
+  ```
+  com status `403`, sem chamar a IA. Ordem das checagens: login (401) → plano (403) → corpo (400).
 - **Parâmetros (Body / JSON):**
 
 | Campo | Tipo | Obrigatório | Descrição |

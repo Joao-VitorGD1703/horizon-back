@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const { createRequireAuth } = require('./middleware/requireAuth');
 const { createBilling } = require('./lib/billing');
+const { createPlan } = require('./lib/plan');
 
 const allowedOrigins = [
     'https://www.horizonrevenuelmtd.com',
@@ -20,10 +21,12 @@ const allowedOrigins = [
  * @param {Function} [deps.fetchImpl] fetch usado para chamar o Gemini (padrão: fetch global)
  * @param {object} [deps.logger]  logger (padrão: console)
  */
-function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis.fetch, logger = console }) {
+function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis.fetch, logger = console, now = () => new Date() }) {
     const app = express();
     const requireAuth = createRequireAuth(supabase, logger);
     const billing = createBilling({ supabase, stripe, logger });
+    const plan = createPlan({ supabase, now });
+    const requirePremium = plan.requirePremium(logger);
 
     const corsOptions = {
         origin: (origin, callback) => {
@@ -163,7 +166,8 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
     // Recebe { userMsg, datasetContext } do frontend (com login).
     // Monta o prompt de Revenue Management e repassa ao Google Generative AI API.
     // Evita erros de CORS e mantém a chave de API segura no servidor.
-    app.post('/api/gemini/generate', requireAuth, async (req, res) => {
+    // Só Premium (403 PREMIUM_REQUIRED para plano grátis): a IA custa por chamada.
+    app.post('/api/gemini/generate', requireAuth, requirePremium, async (req, res) => {
         // Timeout de 25s para não deixar a conexão travada no Render
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 25000);

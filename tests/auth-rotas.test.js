@@ -84,6 +84,7 @@ beforeEach(() => {
         supabase,
         fetchImpl,
         logger: silentLogger,
+        now: () => new Date('2026-12-16T12:00:00.000Z'), // relógio fixo: o mock tem premium_until 2027-01-31
         env: {
             PRICE: 'price_teste',
             FRONTEND_URL: 'http://localhost:5173',
