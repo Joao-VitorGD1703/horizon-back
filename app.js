@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const { createRequireAuth } = require('./middleware/requireAuth');
+const { createBilling } = require('./lib/billing');
 
 const allowedOrigins = [
     'https://www.horizonrevenuelmtd.com',
@@ -22,6 +23,7 @@ const allowedOrigins = [
 function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis.fetch, logger = console }) {
     const app = express();
     const requireAuth = createRequireAuth(supabase, logger);
+    const billing = createBilling({ supabase, stripe, logger });
 
     const corsOptions = {
         origin: (origin, callback) => {
@@ -64,40 +66,20 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
             return res.status(400).send(`Webhook Error: ${err.message}`);
         }
 
-        // Handle the checkout.session.completed event
-        if (event.type === 'checkout.session.completed') {
-            const session = event.data.object;
-
-            // Retrieve the userId from metadata
-            const userId = session.metadata.userId;
-
-            if (userId) {
-                try {
-                    // Calculate grace period end: 1 month from now
-                    const subscriptionEndsAt = new Date();
-                    subscriptionEndsAt.setMonth(subscriptionEndsAt.getMonth() + 1);
-
-                    const { error } = await supabase
-                        .from('users')
-                        .update({
-                            subscription_status: 'premium',
-                            premium_until: subscriptionEndsAt.toISOString(),
-                            cancel_at_period_end: false
-                        })
-                        .eq('id', userId);
-
-                    if (error) {
-                        logger.error('Error updating user in Supabase:', error);
-                    } else {
-                        logger.log(`Payment successful for user ${userId}. Premium active until ${subscriptionEndsAt.toISOString()}.`);
-                    }
-                } catch (updateError) {
-                    logger.error('Supabase update exception:', updateError);
-                }
+        // checkout.session.completed, invoice.paid e customer.subscription.deleted.
+        // Falha ao gravar => 500, para o Stripe tentar de novo (os handlers são idempotentes).
+        try {
+            const result = await billing.handleEvent(event);
+            if (result.handled) {
+                logger.log(`[billing] ${event.type}: usuário ${result.userId} atualizado.`);
+            } else if (result.reason !== 'tipo ignorado') {
+                logger.warn(`[billing] ${event.type} ignorado: ${result.reason}.`);
             }
+        } catch (err) {
+            logger.error(`[billing] erro ao processar ${event.type}:`, err.message);
+            return res.status(500).send();
         }
 
-        // Return a 200 response to acknowledge receipt of the event
         res.status(200).send();
     });
 
@@ -120,6 +102,9 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
                     },
                 ],
                 metadata: { userId },
+                // Copiado para as faturas (invoice.parent.subscription_details.metadata),
+                // para a renovação achar o usuário.
+                subscription_data: { metadata: { userId } },
                 success_url: `${env.FRONTEND_URL || 'http://localhost:5173'}/success`,
                 cancel_url: `${env.FRONTEND_URL || 'http://localhost:5173'}/dashboard`,
             });

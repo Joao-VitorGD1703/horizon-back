@@ -19,6 +19,10 @@ function makeSupabaseMock() {
                     calls.select.push({ table, cols, col, val });
                     return { data: { premium_until: '2027-01-31T00:00:00.000Z' }, error: null };
                 },
+                maybeSingle: async () => {
+                    calls.select.push({ table, cols, col, val });
+                    return { data: { premium_until: '2027-01-31T00:00:00.000Z' }, error: null };
+                },
             }),
         }),
         update: (values) => ({

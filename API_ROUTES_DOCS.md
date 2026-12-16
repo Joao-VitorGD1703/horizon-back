@@ -62,15 +62,25 @@ Agenda o cancelamento da assinatura do **dono do token** (`cancel_at_period_end 
 ---
 
 ## 3. Webhook do Stripe (Automático)
-Esta rota **NÃO** deve ser chamada manualmente pelo seu frontend. Ela é chamada automaticamente pelos servidores do Stripe quando um pagamento é concluído com sucesso. Ela atualiza o status do usuário para `premium`.
+Esta rota **NÃO** deve ser chamada manualmente pelo seu frontend. Ela é chamada pelos servidores do Stripe. É a **única** fonte de verdade do Premium: o navegador não grava mais a assinatura.
 
 - **Rota:** `/api/stripe/webhook`
 - **Método HTTP:** `POST`
+- **Eventos tratados** (cadastrar estes no painel do Stripe):
+  | Evento | Efeito em `users` |
+  |---|---|
+  | `checkout.session.completed` | `subscription_status='premium'`, `premium_until` = fim do período da assinatura (reserva: +1 mês se o Stripe não responder), grava `stripe_customer_id` e `stripe_subscription_id`, `cancel_at_period_end=false`. |
+  | `invoice.paid` | `premium_until` = fim do período pago (linhas da fatura). Nunca encurta (eventos fora de ordem). Usuário achado por `subscription_details.metadata.userId` → `stripe_subscription_id` → `stripe_customer_id`. |
+  | `customer.subscription.deleted` | `subscription_status='trial'`, `premium_until` = fim do período já pago (ou agora, se já passou), `cancel_at_period_end=false`. |
+  | `invoice.payment_failed` | Só log. O acesso continua; se o Stripe desistir, chega o `deleted`. |
+  Depois de cada atualização chama `refresh_property_freeze(user_id)` (congela imóveis extras, D5). Outros eventos: `200` sem efeito.
 - **Regras:**
   - Requer o header `stripe-signature` gerado pelo próprio Stripe.
-  - Atualiza a coluna `subscription_status` para `'premium'` na tabela `users` do Supabase baseado no `userId` enviado na criação da sessão de checkout.
-- **Erros Comuns (Visíveis apenas nos logs do backend/Stripe):**
-  - `400 Bad Request`: Falha na verificação da assinatura do Webhook.
+  - O checkout grava `userId` em `metadata` e em `subscription_data.metadata` (chega nas faturas de renovação).
+- **Respostas:**
+  - `200`: evento processado ou ignorado.
+  - `400 Bad Request`: falha na verificação da assinatura do webhook.
+  - `500`: erro ao gravar no banco; o Stripe tenta de novo (os efeitos são idempotentes).
 
 ---
 
