@@ -294,4 +294,13 @@ describe('robustez', () => {
         await request(a).post('/api/stripe/create-checkout-session').set('Authorization', 'Bearer tk').send({});
         expect(stripe.checkout.sessions.create.mock.calls[0][0].subscription_data).toEqual({ metadata: { userId: U } });
     });
+
+    it('checkout libera o campo de código promocional e não fixa cupom', async () => {
+        const a = createApp({ stripe, supabase: createFakeSupabase({ users: { tk: { id: U } } }), env: { PRICE: 'price_x' }, logger: silent });
+        const res = await request(a).post('/api/stripe/create-checkout-session').set('Authorization', 'Bearer tk').send({});
+        expect(res.status).toBe(200);
+        const args = stripe.checkout.sessions.create.mock.calls[0][0];
+        expect(args.allow_promotion_codes).toBe(true);
+        expect(args).not.toHaveProperty('discounts');
+    });
 });

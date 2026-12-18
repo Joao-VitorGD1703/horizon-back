@@ -98,7 +98,9 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
             const session = await stripe.checkout.sessions.create({
                 payment_method_types: ['card'],
                 mode: 'subscription',
-                // discounts: [{ coupon: '' }],
+                // Mostra o campo "Adicionar código promocional" no checkout.
+                // O Stripe recusa discounts junto com allow_promotion_codes.
+                allow_promotion_codes: true,
                 line_items: [
                     {
                         price: env.PRICE,
