@@ -3,6 +3,7 @@ const cors = require('cors');
 const { createRequireAuth } = require('./middleware/requireAuth');
 const { createBilling, BillingError } = require('./lib/billing');
 const { createPlan } = require('./lib/plan');
+const { generateWithRetry } = require('./lib/gemini');
 
 const allowedOrigins = [
     'https://www.horizonrevenuelmtd.com',
@@ -20,8 +21,9 @@ const allowedOrigins = [
  * @param {object} [deps.env]     variáveis de ambiente (padrão: process.env)
  * @param {Function} [deps.fetchImpl] fetch usado para chamar o Gemini (padrão: fetch global)
  * @param {object} [deps.logger]  logger (padrão: console)
+ * @param {Function} [deps.sleep] espera entre tentativas do Gemini (testes passam uma instantânea)
  */
-function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis.fetch, logger = console, now = () => new Date() }) {
+function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis.fetch, logger = console, now = () => new Date(), sleep }) {
     const app = express();
     const requireAuth = createRequireAuth(supabase, logger);
     const billing = createBilling({ supabase, stripe, logger });
@@ -152,21 +154,15 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
     // Evita erros de CORS e mantém a chave de API segura no servidor.
     // Só Premium (403 PREMIUM_REQUIRED para plano grátis): a IA custa por chamada.
     app.post('/api/gemini/generate', requireAuth, requirePremium, async (req, res) => {
-        // Timeout de 25s para não deixar a conexão travada no Render
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 25000);
-
         try {
             const { userMsg, datasetContext } = req.body || {};
 
             if (!userMsg) {
-                clearTimeout(timeoutId);
                 return res.status(400).json({ error: 'O campo "userMsg" é obrigatório.' });
             }
 
             const apiKey = env.GEMINI_API_KEY;
             if (!apiKey) {
-                clearTimeout(timeoutId);
                 return res.status(500).json({ error: 'GEMINI_API_KEY não configurada no servidor.' });
             }
 
@@ -178,40 +174,35 @@ function createApp({ stripe, supabase, env = process.env, fetchImpl = globalThis
 
             const prompt = `Você é um Especialista em Revenue Management e Posicionamento de Preços Hoteleiros. REGRAS: Fale EXCLUSIVAMENTE sobre valores hoteleiros, precificação, ocupação e posicionamento de mercado. Se a pergunta do usuário for sobre qualquer outro assunto, recuse-se a responder e diga que só pode ajudar com gestão de receita hoteleira. Dados: ${dataContext}. Pergunta: "${userMsg}". Responda em markdown: título H3, parágrafos curtos, números em **negrito**, bullet points para sugestões. Seja direto e objetivo.`;
 
-            const geminiUrl = `https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-
-            const response = await fetchImpl(geminiUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }]
-                }),
-                signal: controller.signal,
+            // Novas tentativas + modelo reserva quando o Google está sobrecarregado (503).
+            // Prazo total de 25s para não deixar a conexão travada no Render.
+            const result = await generateWithRetry({
+                fetchImpl,
+                apiKey,
+                payload: { contents: [{ parts: [{ text: prompt }] }] },
+                logger,
+                sleep,
+                timeoutMs: 25000,
             });
 
-            clearTimeout(timeoutId);
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                logger.error('Gemini API error:', errorData);
-                return res.status(response.status).json({
-                    error: 'Erro na API do Gemini',
-                    details: errorData
-                });
+            if (result.ok) {
+                return res.status(200).json({ text: result.text });
             }
-
-            const data = await response.json();
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-
-            res.status(200).json({ text });
-        } catch (error) {
-            clearTimeout(timeoutId);
-            if (error.name === 'AbortError') {
-                logger.error('[Gemini] Timeout: requisição demorou mais de 25s');
+            if (result.reason === 'timeout') {
                 return res.status(504).json({ error: 'A IA demorou demais para responder. Tente novamente.' });
             }
+            if (result.reason === 'busy') {
+                return res.status(503).json({
+                    error: 'A IA está com muita procura agora. Tente novamente em instantes.',
+                    code: 'AI_BUSY',
+                });
+            }
+            // Erro do Google que não se resolve tentando de novo (chave, pedido inválido...).
+            // 502 para não confundir com o 401/403 do nosso próprio login/plano.
+            return res.status(502).json({ error: 'Erro na API do Gemini. Tente novamente mais tarde.', code: 'AI_ERROR' });
+        } catch (error) {
             logger.error('Erro na rota /api/gemini/generate:', error);
-            res.status(500).json({ error: error.message });
+            res.status(500).json({ error: 'Erro inesperado ao falar com a IA. Tente novamente.' });
         }
     });
 
